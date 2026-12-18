@@ -1,0 +1,69 @@
+name: Unpack bundle and publish release
+
+on:
+  push:
+    paths:
+      - "wifi-access-bundle.zip"
+  workflow_dispatch:
+    inputs:
+      zip_url:
+        description: "Optional direct link to the bundle zip (if you can't upload it)"
+        required: false
+
+permissions:
+  contents: write
+
+jobs:
+  unpack:
+    runs-on: ubuntu-latest
+    env:
+      GH_TOKEN: ${{ github.token }}
+      REPO: ${{ github.repository }}
+      OWNER: ${{ github.repository_owner }}
+      ZIP_URL: ${{ github.event.inputs.zip_url }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Get the zip
+        run: |
+          if [ -n "$ZIP_URL" ]; then curl -fL "$ZIP_URL" -o wifi-access-bundle.zip; fi
+          test -f wifi-access-bundle.zip || { echo "wifi-access-bundle.zip not found"; exit 1; }
+
+      - name: Unpack
+        run: |
+          rm -rf /tmp/b /tmp/apk && mkdir -p /tmp/b /tmp/apk
+          unzip -q wifi-access-bundle.zip -d /tmp/b
+          SRC=/tmp/b
+          if [ "$(ls -A /tmp/b | wc -l)" -eq 1 ] && [ -d "/tmp/b/$(ls -A /tmp/b)" ]; then
+            SRC="/tmp/b/$(ls -A /tmp/b)"
+          fi
+          rm -rf "$SRC/.github/workflows" "$SRC/__MACOSX"
+          find "$SRC" -maxdepth 1 -name "*.apk" -exec mv {} /tmp/apk/ \;
+          cp -a "$SRC"/. .
+          rm -f wifi-access-bundle.zip
+          ls /tmp/apk
+
+      - name: Fix links and names
+        run: |
+          NAME="${REPO#*/}"
+          sed -i "s#YOUR_USERNAME/wifi-access#${REPO}#g; s#REPO_NAME#${NAME}#g" README.md
+          sed -i "s#YOUR NAME#${OWNER}#g" LICENSE
+
+      - name: Commit files
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add -A
+          git commit -m "Unpack bundle: README, images, license" || echo "Nothing to commit"
+          git push
+
+      - name: Publish release with the APK
+        run: |
+          APK=$(ls /tmp/apk/*.apk | head -n 1)
+          SHA=$(sha256sum "$APK" | cut -d' ' -f1)
+          gh release delete v2.0 --yes --cleanup-tag 2>/dev/null || true
+          gh release create v2.0 "$APK" --latest \
+            --title "WiFi Access 2.0" \
+            --notes "Download **$(basename "$APK")** below and open it on your Android phone (5.0+).
+
+          SHA-256: \`$SHA\`"
